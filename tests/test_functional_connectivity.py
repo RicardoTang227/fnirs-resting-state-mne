@@ -45,14 +45,38 @@ def test_known_population_correlation_and_fisher_z():
 
 
 def test_constant_and_nan_channels_propagate_nan():
-    """Constant or NaN/Inf inputs must produce NaN connectivity rows/cols rather than silent zeros."""
+    """Constant or NaN/Inf inputs produce NaN connectivity including undefined self-correlation."""
     t = np.linspace(0, 10, 500)
     data_const = np.vstack([np.sin(t), np.cos(t), np.full_like(t, 1e-5)])
     r_c, z_c = compute_pearson_fisher_z(data_const)
     assert np.isfinite(z_c[0, 1])
-    assert np.isnan(z_c[0, 2]) and np.isnan(z_c[2, 1])
+    assert r_c[0, 0] == 1.0 and z_c[0, 0] == 0.0
+    assert np.all(np.isnan(r_c[2, :])) and np.all(np.isnan(r_c[:, 2]))
+    assert np.isnan(r_c[2, 2]) and np.isnan(z_c[2, 2])
 
     data_nan = np.vstack([np.sin(t), np.cos(t)])
     data_nan[1, 10] = np.nan
     r_n, z_n = compute_pearson_fisher_z(data_nan)
     assert np.all(np.isnan(r_n)) and np.all(np.isnan(z_n))
+
+
+def test_single_channel_and_tiny_amplitude_fc():
+    """Single-channel inputs return (1, 1) matrices and preserve NaN self-correlation for constant/NaN."""
+    t = np.linspace(0, 2 * np.pi * 5, 500)
+    # Valid single channel (including very small physical amplitude without arbitrary threshold failure)
+    for scale in (1.0, 1e-18):
+        r1, z1 = compute_pearson_fisher_z((scale * np.sin(t))[np.newaxis, :], diagonal_value=0.0)
+        assert r1.shape == (1, 1) and z1.shape == (1, 1)
+        assert r1[0, 0] == 1.0 and z1[0, 0] == 0.0
+
+    # Constant single channel -> undefined self-correlation (NaN)
+    r_const, z_const = compute_pearson_fisher_z(np.full((1, 500), 3.14))
+    assert r_const.shape == (1, 1) and z_const.shape == (1, 1)
+    assert np.isnan(r_const[0, 0]) and np.isnan(z_const[0, 0])
+
+    # NaN single channel -> undefined self-correlation (NaN)
+    arr_nan = np.ones((1, 500))
+    arr_nan[0, 0] = np.nan
+    r_nan, z_nan = compute_pearson_fisher_z(arr_nan)
+    assert r_nan.shape == (1, 1) and z_nan.shape == (1, 1)
+    assert np.isnan(r_nan[0, 0]) and np.isnan(z_nan[0, 0])

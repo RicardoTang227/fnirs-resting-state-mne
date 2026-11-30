@@ -87,6 +87,70 @@ def test_constant_zero_and_invalid_signals():
         compute_alff_falff(np.ones(500), sfreq=20.0, fmin=0.01, fmax=0.2, total_fmax=0.1)
 
 
+def test_falff_nonzero_amplitude_scale_invariance():
+    """ALFF scales linearly while fALFF is strictly invariant across tiny and huge nonzero scales."""
+    fs = 20.0
+    n = 2400
+    t = np.arange(n) / fs
+    base = 1.5 * np.sin(2 * np.pi * 0.05 * t) + 0.7 * np.cos(2 * np.pi * 0.35 * t)
+    alff_1, falff_1 = compute_alff_falff(base, sfreq=fs, total_fmin=0.01, total_fmax=10.0)
+
+    for scale in (1e-18, 1e-7, -3.5, 1e8):
+        alff_s, falff_s = compute_alff_falff(scale * base, sfreq=fs, total_fmin=0.01, total_fmax=10.0)
+        np.testing.assert_allclose(alff_s, abs(scale) * alff_1, rtol=1e-12, atol=0.0)
+        np.testing.assert_allclose(falff_s, falff_1, rtol=1e-12, atol=0.0)
+
+
+def test_constant_signal_with_dc_included_and_no_detrend():
+    """Constant nonzero signals retain DC amplitude when detrend=None and 0 Hz is included."""
+    const_val = 4.25
+    sig = np.full(400, const_val)
+
+    # DC included in both numerator and denominator -> ALFF > 0 and fALFF == 1.0
+    alff_dc, falff_dc = compute_alff_falff(
+        sig, sfreq=20.0, fmin=0.0, fmax=0.08, total_fmin=0.0, total_fmax=10.0, detrend=None
+    )
+    freqs, _ = compute_amplitude_spectrum(sig, sfreq=20.0, detrend=None)
+    n_low = ((freqs >= 0.0) & (freqs <= 0.08)).sum()
+    np.testing.assert_allclose(alff_dc, const_val / n_low, rtol=1e-12)
+    np.testing.assert_allclose(falff_dc, 1.0, rtol=1e-12)
+
+    # DC included only in denominator -> ALFF == 0.0 and fALFF == 0.0
+    alff_nodc, falff_nodc = compute_alff_falff(
+        sig, sfreq=20.0, fmin=0.01, fmax=0.08, total_fmin=0.0, total_fmax=10.0, detrend=None
+    )
+    assert alff_nodc == 0.0
+    assert falff_nodc == 0.0
+
+    # Exact zero signal still yields undefined fALFF (0 / 0 -> NaN) even with DC included
+    alff_0, falff_0 = compute_alff_falff(
+        np.zeros(400), sfreq=20.0, fmin=0.0, fmax=0.08, total_fmin=0.0, total_fmax=10.0, detrend=None
+    )
+    assert alff_0 == 0.0
+    assert np.isnan(falff_0)
+
+
+def test_empty_and_invalid_frequency_bands_raise():
+    """Invalid bounds, nonpositive sfreq, and empty FFT bin selections must raise ValueError."""
+    sig = np.sin(2 * np.pi * 0.05 * np.arange(400) / 20.0)
+
+    # Too short for df to place any bin inside [0.01, 0.08] Hz (N=20 @ 20 Hz -> df=1.0 Hz)
+    with pytest.raises(ValueError, match="Empty frequency band"):
+        compute_alff_falff(sig[:20], sfreq=20.0, fmin=0.01, fmax=0.08, total_fmin=0.01, total_fmax=10.0)
+
+    # Reversed or invalid bounds
+    for kw in (
+        dict(fmin=0.08, fmax=0.01),
+        dict(fmin=-0.01, fmax=0.08, total_fmin=-0.01),
+        dict(fmin=0.01, fmax=11.0, total_fmax=11.0),
+        dict(sfreq=0.0),
+        dict(sfreq=-20.0),
+    ):
+        call_kw = {"sfreq": 20.0, **kw}
+        with pytest.raises(ValueError):
+            compute_alff_falff(sig, **call_kw)
+
+
 def test_controlled_sampling_rate_and_duration():
     """Same continuous-time signal sampled at 20 Hz vs 8.99 Hz preserves fALFF when total_fmax is matched."""
     dur = 300.0

@@ -211,23 +211,35 @@ def compute_amplitude_spectrum(
     n_times = arr.shape[-1]
     if n_times < 2:
         raise ValueError("Need at least 2 samples to compute spectrum.")
-
-    if detrend is not None:
-        arr = signal.detrend(arr, axis=-1, type=detrend)
+    if not np.isfinite(sfreq) or sfreq <= 0.0:
+        raise ValueError(f"Sampling frequency must be positive and finite, got {sfreq}.")
 
     freqs = np.fft.rfftfreq(n_times, d=1.0 / sfreq)
-    mag = np.abs(np.fft.rfft(arr, axis=-1))
+    is_const = np.ptp(arr, axis=-1) == 0.0
+    amp = np.zeros((arr.shape[0], len(freqs)), dtype=float)
 
-    if convention == "rfft_unscaled":
-        amp = mag / n_times
-    elif convention == "rfft_single_sided":
-        amp = mag / n_times
-        if n_times % 2 == 0:
-            amp[..., 1:-1] *= 2.0
+    if np.any(~is_const):
+        non_const = arr[~is_const]
+        if detrend is not None:
+            non_const = signal.detrend(non_const, axis=-1, type=detrend)
+        mag = np.abs(np.fft.rfft(non_const, axis=-1))
+        if convention == "rfft_unscaled":
+            amp_sub = mag / n_times
+        elif convention == "rfft_single_sided":
+            amp_sub = mag / n_times
+            if n_times % 2 == 0:
+                amp_sub[..., 1:-1] *= 2.0
+            else:
+                amp_sub[..., 1:] *= 2.0
         else:
-            amp[..., 1:] *= 2.0
-    else:
-        raise ValueError(f"Unknown spectrum convention: {convention!r}")
+            raise ValueError(f"Unknown spectrum convention: {convention!r}")
+        amp[~is_const] = amp_sub
+
+    if np.any(is_const):
+        if convention not in ("rfft_unscaled", "rfft_single_sided"):
+            raise ValueError(f"Unknown spectrum convention: {convention!r}")
+        if detrend is None:
+            amp[is_const, 0] = np.abs(arr[is_const, 0])
 
     if squeeze:
         return freqs, amp[0]
@@ -246,13 +258,18 @@ def compute_alff_falff(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute ALFF and broadband fALFF from the same broadband spectrum.
 
-    Handles constant/zero-amplitude signals (fALFF returns ``np.nan`` when
-    denominator == 0) and validates frequency bounds.
+    Scale-invariant for nonzero amplitude scaling; returns ``np.nan`` for fALFF
+    only when total denominator amplitude over ``[total_fmin, total_fmax]`` is 0.
+    Raises ``ValueError`` for invalid or empty frequency bands.
     """
+    if not np.isfinite(sfreq) or sfreq <= 0.0:
+        raise ValueError(f"Sampling frequency must be positive and finite, got {sfreq}.")
     nyq = sfreq / 2.0
     if total_fmax is None:
         total_fmax = nyq
-    if not (0.0 <= total_fmin <= fmin < fmax <= total_fmax <= nyq + 1e-12):
+    if not all(np.isfinite(v) for v in (fmin, fmax, total_fmin, total_fmax)):
+        raise ValueError("Frequency bounds must be finite.")
+    if not (0.0 <= total_fmin <= fmin < fmax <= total_fmax <= nyq * (1.0 + 1e-12)):
         raise ValueError(
             f"Invalid frequency bounds: [{fmin}, {fmax}] must lie inside "
             f"[{total_fmin}, {total_fmax}] <= Nyquist ({nyq})."
@@ -262,6 +279,19 @@ def compute_alff_falff(
     squeeze = arr.ndim == 1
     if squeeze:
         arr = arr[np.newaxis, :]
+    if arr.ndim != 2:
+        raise ValueError(f"Expected 1D or 2D array, got shape {arr.shape}.")
+    if arr.shape[-1] < 2:
+        raise ValueError("Need at least 2 samples to compute spectrum.")
+
+    freqs = np.fft.rfftfreq(arr.shape[-1], d=1.0 / sfreq)
+    low_mask = (freqs >= fmin) & (freqs <= fmax)
+    tot_mask = (freqs >= total_fmin) & (freqs <= total_fmax)
+    if not np.any(low_mask) or not np.any(tot_mask):
+        raise ValueError(
+            f"Empty frequency band on FFT grid (df={freqs[1]-freqs[0]:.6g} Hz): "
+            f"low_bins={int(low_mask.sum())}, total_bins={int(tot_mask.sum())}."
+        )
 
     n_ch = arr.shape[0]
     alff_out = np.full(n_ch, np.nan, dtype=float)
@@ -271,14 +301,7 @@ def compute_alff_falff(
         row = arr[i]
         if not np.all(np.isfinite(row)):
             continue
-        if np.std(row) <= 1e-12:
-            alff_out[i] = 0.0
-            continue
-        freqs, amp = compute_amplitude_spectrum(row, sfreq=sfreq, convention=convention, detrend=detrend)
-        low_mask = (freqs >= fmin) & (freqs <= fmax)
-        tot_mask = (freqs >= total_fmin) & (freqs <= total_fmax)
-        if not np.any(low_mask) or not np.any(tot_mask):
-            continue
+        _, amp = compute_amplitude_spectrum(row, sfreq=sfreq, convention=convention, detrend=detrend)
         alff_out[i] = float(np.mean(amp[low_mask]))
         denom = float(np.sum(amp[tot_mask]))
         if denom > 0.0 and np.isfinite(denom):
@@ -298,24 +321,38 @@ def compute_pearson_fisher_z(
     arr = np.asarray(data, dtype=float)
     if arr.ndim != 2:
         raise ValueError(f"Expected 2D array (n_channels, n_times), got shape {arr.shape}.")
+    if arr.shape[0] < 1 or arr.shape[1] < 2:
+        raise ValueError(f"Expected at least 1 channel and 2 timepoints, got shape {arr.shape}.")
+    n = arr.shape[0]
     if not np.all(np.isfinite(arr)):
-        n = arr.shape[0]
         return np.full((n, n), np.nan), np.full((n, n), np.nan)
 
-    stds = np.std(arr, axis=1, ddof=1)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        r_mat = np.corrcoef(arr)
-    # Enforce exact symmetry and zero-variance NaN propagation
-    r_mat = 0.5 * (r_mat + r_mat.T)
-    zero_ch = stds <= 1e-15
-    if np.any(zero_ch):
-        r_mat[zero_ch, :] = np.nan
-        r_mat[:, zero_ch] = np.nan
+    # Identify constant channels without undocumented absolute amplitude thresholds.
+    is_const = np.ptp(arr, axis=1) == 0.0
+    r_mat = np.full((n, n), np.nan, dtype=float)
+    z_mat = np.full((n, n), np.nan, dtype=float)
 
-    np.fill_diagonal(r_mat, 1.0)
-    r_clipped = np.clip(r_mat, -clip_r, clip_r)
-    z_mat = np.arctanh(r_clipped)
-    np.fill_diagonal(z_mat, diagonal_value)
+    valid_idx = np.where(~is_const)[0]
+    if len(valid_idx) > 0:
+        # Normalize each non-constant row by its max-abs to avoid numerical underflow on tiny amplitudes.
+        sub = arr[valid_idx]
+        scales = np.max(np.abs(sub), axis=1, keepdims=True)
+        sub_norm = np.where(scales > 0.0, sub / scales, sub)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r_sub = np.atleast_2d(np.corrcoef(sub_norm))
+        r_sub = 0.5 * (r_sub + r_sub.T)
+        # Re-check in case variance underflow still yielded NaN correlations.
+        bad_sub = ~np.all(np.isfinite(r_sub), axis=1)
+        if np.any(bad_sub):
+            r_sub[bad_sub, :] = np.nan
+            r_sub[:, bad_sub] = np.nan
+        good_diag = np.where(~bad_sub)[0]
+        r_sub[good_diag, good_diag] = 1.0
+        z_sub = np.arctanh(np.clip(r_sub, -clip_r, clip_r))
+        z_sub[good_diag, good_diag] = diagonal_value
+        r_mat[np.ix_(valid_idx, valid_idx)] = r_sub
+        z_mat[np.ix_(valid_idx, valid_idx)] = z_sub
+
     return r_mat, z_mat
 
 
