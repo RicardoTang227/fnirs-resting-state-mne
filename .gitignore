@@ -1,0 +1,22 @@
+# Python & Jupyter artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ipynb_checkpoints/
+.jupyter/
+
+# Local / downloaded datasets (fetched on demand into ~/mne_data)
+data/
+*.snirf
+*.nirs
+*.fif
+*.npy
+*.npz
+
+# OS & local env files
+.DS_Store
+Thumbs.db
+.env
+.venv/
+venv/
