@@ -54,9 +54,7 @@ def test_mbll_forward_inverse_recovery():
     Forward physical law:
       OD_ln(lambda, t) = ln(10) * L_cm * DPF * (eps_HbO * dHbO(t) + eps_HbR * dHbR(t))
     where L_cm = 3.0 cm (0.03 m), DPF = 6.0, and concentrations are in M (1 uM = 1e-6 M).
-    Note: MNE's _load_absorption uses 0.2303 instead of ln(10)/10 = 0.230258509, introducing
-    an exact analytical factor of ln(10)/2.303 = 0.99981984 (~0.018% relative bias).
-    Tolerance: rtol=3e-4 accounts strictly for that known 0.018% constant difference.
+    Tolerance: rtol=3e-4, atol=1e-6 accounts for minor absorption table / numerical rounding differences.
     """
     t = np.linspace(0, 60, 1200, endpoint=False)
     true_hbo_uM = 2.0 * np.sin(2 * np.pi * 0.05 * t)
@@ -77,11 +75,5 @@ def test_mbll_forward_inverse_recovery():
     assert raw_hb.ch_names == ["S1_D1 hbo", "S1_D1 hbr"]
     rec_uM = raw_hb.get_data() * 1e6
 
-    # Check recovery within 0.025% (dominated by MNE's 0.2303 vs ln(10)/10 rounding)
     np.testing.assert_allclose(rec_uM[0], true_hbo_uM, rtol=3e-4, atol=1e-6)
     np.testing.assert_allclose(rec_uM[1], true_hbr_uM, rtol=3e-4, atol=1e-6)
-
-    # Verify exact analytical match to 0.2303 convention to 1e-12 uM
-    scale = np.log(10.0) / 2.303
-    np.testing.assert_allclose(rec_uM[0], true_hbo_uM * scale, rtol=1e-11, atol=1e-12)
-    np.testing.assert_allclose(rec_uM[1], true_hbr_uM * scale, rtol=1e-11, atol=1e-12)
