@@ -67,7 +67,7 @@ def test_sos_perturbation_stability_vs_ba_instability():
 
 
 def test_mne_iir_reproduces_scipy_sosfiltfilt_with_matched_padding():
-    """MNE IIR differs from bare SciPy sosfiltfilt ONLY via padlen/reflect_limited padding."""
+    """MNE SOS IIR filtering matches public SciPy sosfiltfilt when odd padding length is matched."""
     fs = 20.0
     rng = np.random.default_rng(99)
     x = rng.standard_normal((1, 2400)) * 0.02
@@ -79,6 +79,5 @@ def test_mne_iir_reproduces_scipy_sosfiltfilt_with_matched_padding():
         dict(order=4, ftype="butter", output="sos"), f_pass=[0.01, 0.2], sfreq=fs, btype="bandpass", return_copy=True
     )
     padlen = min(iir_p["padlen"], x.shape[-1] - 1)
-    x_pad = mne.filter._smart_pad(x, (padlen, padlen), "reflect_limited")
-    y_scipy_matched = signal.sosfiltfilt(iir_p["sos"], x_pad, axis=-1, padlen=0)[0, padlen:-padlen]
+    y_scipy_matched = signal.sosfiltfilt(iir_p["sos"], x, axis=-1, padtype="odd", padlen=padlen)[0]
     np.testing.assert_allclose(y_mne, y_scipy_matched, rtol=0, atol=1e-15)

@@ -50,11 +50,11 @@ Executing [`notebooks/06_public_resting_state_example.ipynb`](notebooks/06_publi
 
 1. **Wavelength-Pair Quality Control:** Evaluates complete source–detector pairs across both wavelengths (`evaluate_wavelength_pair_qc`, `reorder_and_validate_pairs`) so failing one wavelength rejects the entire channel pair consistently (`Scalp Coupling Index >= 0.70`, flatline check, CV check).
 2. **Optical Density, TDDR, and Dual-Branch SOS Filtering:** Applies `optical_density` and `tddr`, then separates:
-   - **Band-pass (`0.01–0.20 Hz`)**: zero-phase 4th-order Butterworth SOS (`method='iir'`, `output='sos'`) for Pearson functional connectivity and narrowband checks.
-   - **Broadband high-pass (`0.01 Hz`)**: zero-phase 4th-order Butterworth SOS preserving power up to Nyquist ($\approx 4.49\text{ Hz}$) for valid fALFF denominators.
+   - **Band-pass (`0.01–0.20 Hz`)**: zero-phase 4th-order Butterworth SOS (`method='iir'`, `output='sos'`) for Pearson functional connectivity.
+   - **Broadband high-pass (`0.01 Hz`)**: zero-phase 4th-order Butterworth SOS preserving frequencies from `0.01 Hz` up to Nyquist ($\approx 4.49\text{ Hz}$) for ALFF and valid fALFF denominators.
 3. **Modified Beer–Lambert Law:** `beer_lambert_law(ppf=6.0)` uses the SNIRF file's 3D source–detector distances (`15.55–42.29 mm`) to compute $\Delta[\text{HbO}]$ and $\Delta[\text{HbR}]$ (`uM`).
-4. **Functional Connectivity:** Computes channel-wise and geometric sensor-quadrant Pearson correlation (`r`) and Fisher *z* (`arctanh(r)`) for both HbO and HbR after verifying coordinate alignment from `FIFFV_COORD_UNKNOWN` into Neuromag head space (`get_ras_to_neuromag_trans`).
-5. **ALFF & fALFF (`0.01–0.08 Hz`):** Follows Zang et al. (2007) and Zou et al. (2008) using the linearly detrended physical single-sided FFT amplitude (`2*|rfft|/N` for interior frequencies) alongside `raw.compute_psd` Welch verification, computing fALFF against both `[0.01, f_Nyq] Hz` and bounded `[0.01, 2.00] Hz` broadband denominators from the high-pass branch.
+4. **Functional Connectivity:** Computes channel-wise and geometric sensor-quadrant Pearson correlation (`r`) and Fisher *z* (`arctanh(r)`) for both HbO and HbR after applying the provisional `y -> -y` alignment into Neuromag head space (`get_ras_to_neuromag_trans`).
+5. **ALFF & fALFF (`0.01–0.08 Hz`):** Follows Zang et al. (2007) and Zou et al. (2008) using the linearly detrended physical single-sided FFT amplitude (`2*|rfft|/N` for interior frequencies) computed from the broadband `0.01 Hz` high-pass branch, alongside a `raw.compute_psd` MNE `Spectrum` demonstration, with fALFF evaluated against both `[0.01, f_Nyq] Hz` and bounded `[0.01, 2.00] Hz` denominators.
 
 ## Scientific Limitations & Provisional Assumptions
 
@@ -66,7 +66,7 @@ Executing [`notebooks/06_public_resting_state_example.ipynb`](notebooks/06_publi
 
 ## Licensing
 
-- **Original code (`src/`, `tests/`, `notebooks/`):** [BSD-3-Clause](LICENSE). All external libraries (`mne`, `mne-nirs`, `numpy`, `scipy`, `pandas`, `matplotlib`, `seaborn`) are invoked strictly via public APIs under their upstream licenses.
+- **Original code (`src/`, `tests/`, `notebooks/`):** [BSD-3-Clause](LICENSE) (`Copyright (c) 2026 Ricardo Tang`). External scientific libraries (`mne`, `mne-nirs`, `numpy`, `scipy`, `pandas`, `matplotlib`, `seaborn`) are imported from installed upstream distributions via their public APIs and retain their respective licenses.
 - **Demonstration data:** OpenNeuro `ds007738` v1.0.0 (`CC0-1.0`, Public Domain).
 
 ## Scientific References
