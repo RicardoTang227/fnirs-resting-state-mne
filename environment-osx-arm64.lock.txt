@@ -1,5 +1,5 @@
 # Platform-specific Python package lock record generated from conda environment `fnirs-mne`
-# Platform: macOS-26.6.2-arm64 (Apple Silicon, osx-arm64) | Python: 3.11.18
+# Platform: macOS-26.6.2-arm64-arm-64bit (macOS Apple Silicon, osx-arm64) | Python: 3.11.18
 # NOTE: Captures the full local developer environment (including optional MNE ecosystem
 # tools such as mne-nirs audited during development); not all frozen packages are direct
 # runtime dependencies of the public tutorial (see minimal `environment.yml`).

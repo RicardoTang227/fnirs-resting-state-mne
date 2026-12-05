@@ -1,8 +1,8 @@
 """Environment validation checks for the resting-state fNIRS MNE project."""
 
+import re
 from importlib import import_module
 from importlib.metadata import version
-from packaging.version import Version
 
 
 REQUIRED_PACKAGES = [
@@ -17,6 +17,14 @@ REQUIRED_PACKAGES = [
     ("ipykernel", "ipykernel"),
     ("pytest", "pytest"),
 ]
+
+
+def _parse_major_minor(ver_str: str) -> tuple[int, int]:
+    """Parse (major, minor) integer tuple from a PEP 440 version string via stdlib."""
+    m = re.match(r"^(\d+)\.(\d+)", str(ver_str).strip())
+    if not m:
+        raise ValueError(f"Unrecognized version format: {ver_str!r}")
+    return int(m.group(1)), int(m.group(2))
 
 
 def test_required_imports_and_versions():
@@ -38,9 +46,11 @@ def test_required_imports_and_versions():
     assert hasattr(mne.preprocessing.nirs, "temporal_derivative_distribution_repair")
     assert hasattr(mne.preprocessing.nirs, "source_detector_distances")
 
-    # MNE 1.13 requires NumPy >= 2.1, < 3.0
-    assert Version("2.1") <= Version(loaded["numpy"]) < Version("3.0")
-    assert Version(loaded["mne"]) >= Version("1.13")
+    # MNE 1.13 requires NumPy >= 2.1 (< 3.0), SciPy >= 1.14, Matplotlib >= 3.9
+    assert (2, 1) <= _parse_major_minor(loaded["numpy"]) < (3, 0)
+    assert _parse_major_minor(loaded["scipy"]) >= (1, 14)
+    assert _parse_major_minor(loaded["matplotlib"]) >= (3, 9)
+    assert _parse_major_minor(loaded["mne"]) >= (1, 13)
 
 
 def test_sys_info_runs():

@@ -185,7 +185,7 @@ def test_controlled_sampling_rate_and_duration():
 
 
 def test_linear_ramp_degeneracy_and_multichannel_scale_invariance():
-    """Pure and machine-noise linear ramps yield ALFF=0 and fALFF=NaN across scales and 2D arrays."""
+    """Pure/noisy ramps yield ALFF=0 & fALFF=NaN; genuine signals retain validity even on huge DC/trend."""
     fs = 20.0
     n = 2400
     t = np.arange(n) / fs
@@ -196,10 +196,12 @@ def test_linear_ramp_degeneracy_and_multichannel_scale_invariance():
     const = np.full(n, 3.14)
     ramp = np.linspace(1.0, 5.0, n)
     ramp_noise = ramp + rng.normal(0.0, 2.0 * eps * np.max(np.abs(ramp)), size=n)
-    genuine = 1.5 * np.sin(2 * np.pi * 0.05 * t) + 0.6 * np.cos(2 * np.pi * 0.35 * t)
+    ramp_large_offset = 1e9 + 0.001 * t
+    genuine = np.sin(2 * np.pi * 0.05 * t)
+    genuine_multi = 1.5 * np.sin(2 * np.pi * 0.05 * t) + 0.6 * np.cos(2 * np.pi * 0.35 * t)
 
-    # 1. Zero, constant, pure linear ramp, and linear ramp + float rounding noise -> ALFF=0, fALFF=NaN
-    for degen in (zeros, const, ramp, ramp_noise, -7.5 * ramp, 1e-9 * ramp, 1e9 * ramp):
+    # A. Degenerate signals -> ALFF=0.0, fALFF=NaN
+    for degen in (zeros, const, ramp, ramp_noise, ramp_large_offset, -7.5 * ramp, 1e-9 * ramp, 1e9 * ramp):
         freqs, amp = compute_amplitude_spectrum(degen, sfreq=fs, detrend="linear")
         assert freqs.size > 0
         np.testing.assert_array_equal(amp, 0.0)
@@ -207,38 +209,62 @@ def test_linear_ramp_degeneracy_and_multichannel_scale_invariance():
         assert alff_d == 0.0
         assert np.isnan(falff_d)
 
-    # 2. Genuine sinusoid at scales (1e-9, 1, 1e9) keeps linear ALFF scaling and invariant fALFF
-    alff_ref, falff_ref = compute_alff_falff(genuine, sfreq=fs)
+    # B. Genuine oscillatory signals: 1e-9 / 1 / 1e9 scaling + removable DC offset / linear trend
+    alff_ref, falff_ref = compute_alff_falff(genuine_multi, sfreq=fs)
     assert alff_ref > 0.0 and np.isfinite(falff_ref)
     for scale in (1e-9, 1.0, 1e9):
-        a_s, f_s = compute_alff_falff(scale * genuine, sfreq=fs)
+        a_s, f_s = compute_alff_falff(scale * genuine_multi, sfreq=fs)
         np.testing.assert_allclose(a_s, abs(scale) * alff_ref, rtol=1e-12, atol=0.0)
         np.testing.assert_allclose(f_s, falff_ref, rtol=1e-12, atol=0.0)
 
-    # Genuine modest sinusoid superimposed on a linear trend stays valid
-    sin_on_ramp = ramp + 1e-6 * np.sin(2 * np.pi * 0.05 * t)
-    a_mix, f_mix = compute_alff_falff(sin_on_ramp, sfreq=fs)
-    assert a_mix > 0.0 and np.isfinite(f_mix)
+    a_sin, f_sin = compute_alff_falff(genuine, sfreq=fs)
+    for variant in (genuine + 500.0, genuine + 2.5 * t, genuine + 500.0 + 2.5 * t):
+        a_v, f_v = compute_alff_falff(variant, sfreq=fs)
+        np.testing.assert_allclose(a_v, a_sin, rtol=1e-10)
+        np.testing.assert_allclose(f_v, f_sin, rtol=1e-10)
 
-    # 3. Multichannel (n_ch, n_times) handles mixed genuine/scaled/degenerate signals cleanly
+    # C. Explicit large-offset regression cases (real oscillation preserved over huge DC + slope)
+    case1 = 1e6 + 0.001 * t + 1e-7 * genuine
+    ref1 = 1e-7 * genuine
+    a_c1, f_c1 = compute_alff_falff(case1, sfreq=fs)
+    a_r1, f_r1 = compute_alff_falff(ref1, sfreq=fs)
+    assert a_c1 > 0.0 and np.isfinite(f_c1)
+    np.testing.assert_allclose(a_c1, a_r1, rtol=5e-4)
+    np.testing.assert_allclose(f_c1, f_r1, rtol=5e-3)
+
+    case2 = 1e9 + 0.001 * t + 1e-4 * genuine
+    ref2 = 1e-4 * genuine
+    a_c2, f_c2 = compute_alff_falff(case2, sfreq=fs)
+    a_r2, f_r2 = compute_alff_falff(ref2, sfreq=fs)
+    assert a_c2 > 0.0 and np.isfinite(f_c2)
+    np.testing.assert_allclose(a_c2, a_r2, rtol=5e-4)
+    np.testing.assert_allclose(f_c2, f_r2, rtol=5e-3)
+
+    # D. Multichannel (n_ch, n_times) handles mixed genuine, scaled, offset+slope, and degenerate rows
     stacked = np.vstack([
-        1e-9 * genuine,
-        genuine,
-        1e9 * genuine,
+        1e-9 * genuine_multi,
+        genuine_multi,
+        1e9 * genuine_multi,
+        case1,
+        case2,
         zeros,
         const,
         ramp,
         ramp_noise,
-        1e9 * ramp,
+        ramp_large_offset,
     ])
     _, amp_2d = compute_amplitude_spectrum(stacked, sfreq=fs, detrend="linear")
     assert amp_2d.shape == (stacked.shape[0], n // 2 + 1)
-    np.testing.assert_array_equal(amp_2d[3:], 0.0)
+    np.testing.assert_array_equal(amp_2d[5:], 0.0)
 
     alff_2d, falff_2d = compute_alff_falff(stacked, sfreq=fs)
     assert alff_2d.shape == (stacked.shape[0],)
     assert falff_2d.shape == (stacked.shape[0],)
     np.testing.assert_allclose(alff_2d[:3], np.array([1e-9, 1.0, 1e9]) * alff_ref, rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(falff_2d[:3], falff_ref, rtol=1e-12, atol=0.0)
-    np.testing.assert_array_equal(alff_2d[3:], 0.0)
-    assert np.all(np.isnan(falff_2d[3:]))
+    np.testing.assert_allclose(alff_2d[3], a_c1, rtol=1e-12)
+    np.testing.assert_allclose(falff_2d[3], f_c1, rtol=1e-12)
+    np.testing.assert_allclose(alff_2d[4], a_c2, rtol=1e-12)
+    np.testing.assert_allclose(falff_2d[4], f_c2, rtol=1e-12)
+    np.testing.assert_array_equal(alff_2d[5:], 0.0)
+    assert np.all(np.isnan(falff_2d[5:]))

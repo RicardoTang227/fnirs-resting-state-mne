@@ -81,8 +81,13 @@ def test_pair_qc_min_intensity_boundaries_and_labels():
     x_neg[5] = -0.1
     x_zero = good_wave.copy()
     x_zero[5] = 0.0
-    x_low_pos = 0.03 + 0.0005 * np.sin(t)  # strictly positive in (0, 0.05), low CV
-    x_exact = 0.055 + 0.005 * np.sin(t)     # min == 0.0500 exactly
+    x_low_pos = np.full(n, 0.049)
+    x_low_pos[5] = 0.048  # strictly positive in (0, 0.05), low CV (<1%)
+    x_low_pos[10] = 0.0495
+    x_exact = np.full(n, 0.055)
+    x_exact[5] = 0.05     # exact IEEE-754 float64 0.05 at threshold, low CV (<1%)
+    x_exact[10] = 0.056
+    assert float(np.min(x_exact)) == 0.05
     x_above = 0.20 + 0.005 * np.sin(t)
 
     raw = _make_raw(
@@ -90,7 +95,7 @@ def test_pair_qc_min_intensity_boundaries_and_labels():
             "S1_D1 690", "S1_D1 830",  # negative -> nonpositive
             "S2_D2 690", "S2_D2 830",  # zero -> nonpositive
             "S3_D3 690", "S3_D3 830",  # positive < min_intensity -> below_min_intensity (NOT nonpositive)
-            "S4_D4 690", "S4_D4 830",  # min == min_intensity -> accepted
+            "S4_D4 690", "S4_D4 830",  # min == 0.05 exactly -> accepted
             "S5_D5 690", "S5_D5 830",  # strictly above -> accepted
         ],
         [

@@ -7,7 +7,7 @@ from typing import Sequence
 
 import mne
 import numpy as np
-from scipy import signal, stats
+from scipy import stats
 
 _SD_WL_PATTERN = re.compile(r"^(S\d+_D\d+)\s+(\d+(?:\.\d+)?)$")
 
@@ -220,17 +220,21 @@ def compute_amplitude_spectrum(
       frequencies are scaled by ``2/N``, so a unit sinusoid ``A * sin(2*pi*f*t)`` on an
       FFT grid bin recovers exact amplitude ``A``.
 
-    Numerical degeneracy after detrending
-    -------------------------------------
-    When ``detrend`` is enabled (``"linear"`` or ``"constant"``), signals whose detrended
-    residual is numerically indistinguishable from zero under IEEE-754 float64 arithmetic
-    (specifically ``||r||_2 <= max(64.0, 16.0 * sqrt(N)) * eps * ||x||_2``, reflecting the
-    ``O(kappa * sqrt(N) * eps)`` backward/projection rounding error of OLS linear detrending
-    where ``kappa([t/N, 1]) ~ 3.73``) are zeroed exactly rather than returning machine-precision
-    rounding spectra.
+    Numerical stability and degeneracy after detrending
+    ---------------------------------------------------
+    When ``detrend`` is enabled (``"linear"`` or ``"constant"``), the input is first centered
+    by subtracting its sample mean (removing large DC offsets before regression), and
+    ``detrend="linear"`` uses orthogonal projection onto the centered time vector
+    ``u = np.arange(N) - (N - 1) / 2`` (condition number 1.0). A signal is treated as
+    numerically degenerate when its detrended residual RMS does not exceed the combined
+    float64 regression and representation precision floor:
+    ``rms(r) <= 16 * hypot(eps * rms(x - mean(x)), rms(spacing(|x|)))``, returning exact
+    zero spectrum rather than dividing negligible machine-precision residuals.
     """
     if convention not in ("rfft_unscaled", "rfft_single_sided"):
         raise ValueError(f"Unknown spectrum convention: {convention!r}")
+    if detrend not in (None, "linear", "constant"):
+        raise ValueError(f"Unknown detrend mode: {detrend!r}")
 
     arr = np.asarray(x, dtype=float)
     squeeze = arr.ndim == 1
@@ -254,12 +258,28 @@ def compute_amplitude_spectrum(
     if np.any(~is_const):
         orig_sub = arr[~is_const]
         if detrend is not None:
-            work_sub = signal.detrend(orig_sub, axis=-1, type=detrend)
-            # Scale-relative numerical degeneracy check tied to OLS detrend precision.
-            rel_tol = max(64.0, 16.0 * float(np.sqrt(n_times))) * float(np.finfo(float).eps)
-            orig_norm = np.linalg.norm(orig_sub, axis=-1)
-            res_norm = np.linalg.norm(work_sub, axis=-1)
-            active = (orig_norm > 0.0) & (res_norm > rel_tol * orig_norm)
+            # Separate DC offset first, then project orthogonally on centered time index u.
+            mean_sub = np.mean(orig_sub, axis=-1, keepdims=True)
+            xc = orig_sub - mean_sub
+            if detrend == "constant":
+                work_sub = xc
+            else:
+                u = np.arange(n_times, dtype=float) - 0.5 * (n_times - 1)
+                u_norm = float(np.linalg.norm(u))
+                if u_norm > 0.0:
+                    u_unit = u / u_norm
+                    proj = xc @ u_unit
+                    work_sub = xc - proj[:, np.newaxis] * u_unit[np.newaxis, :]
+                else:
+                    work_sub = xc
+
+            eps = float(np.finfo(float).eps)
+            inv_sqrt_n = 1.0 / float(np.sqrt(n_times))
+            rms_xc = np.linalg.norm(xc, axis=-1) * inv_sqrt_n
+            rms_r = np.linalg.norm(work_sub, axis=-1) * inv_sqrt_n
+            ulp_rms = np.linalg.norm(np.spacing(np.abs(orig_sub)), axis=-1) * inv_sqrt_n
+            bound = 16.0 * np.hypot(eps * rms_xc, ulp_rms)
+            active = rms_r > bound
         else:
             work_sub = orig_sub
             active = np.ones(orig_sub.shape[0], dtype=bool)
@@ -298,12 +318,12 @@ def compute_alff_falff(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute ALFF and broadband fALFF from the same broadband spectrum.
 
-    Scale-invariant for nonzero amplitude scaling. Returns ``ALFF = 0.0`` and
-    ``fALFF = np.nan`` whenever a signal is constant (with detrending enabled),
-    all-zero, or numerically degenerate after detrending (e.g., pure linear ramps
-    leaving only floating-point rounding residuals), or whenever the total
-    denominator over ``[total_fmin, total_fmax]`` vanishes (undefined ``0 / 0`` ratio).
-    Raises ``ValueError`` for invalid or empty frequency bands.
+    Scale-invariant for nonzero amplitude scaling (up to IEEE-754 float64 precision when
+    a tiny oscillation is added to a very large DC offset). Returns ``ALFF = 0.0`` and
+    ``fALFF = np.nan`` whenever a signal is constant (with detrending enabled), all-zero,
+    or numerically degenerate after detrending (``rms(r) <= 16 * hypot(eps * rms(x - mean),
+    rms(spacing(|x|)))``), or whenever the denominator sum over ``[total_fmin, total_fmax]``
+    vanishes (undefined ``0 / 0`` ratio). Raises ``ValueError`` for invalid/empty bands.
     """
     if not np.isfinite(sfreq) or sfreq <= 0.0:
         raise ValueError(f"Sampling frequency must be positive and finite, got {sfreq}.")
@@ -400,12 +420,27 @@ def compute_pearson_fisher_z(
 
 
 def welch_mean_diff_ci(x: np.ndarray, y: np.ndarray, alpha: float = 0.05) -> dict:
-    """Two-sample Welch t-test with Welch-Satterthwaite CI for mean(x) - mean(y)."""
+    """Two-sample Welch t-test with Welch-Satterthwaite CI for mean(x) - mean(y).
+
+    Raises ``ValueError`` if either group has fewer than 2 finite observations or if
+    ``alpha`` is not strictly in ``(0, 1)``.
+    """
+    if not np.isfinite(alpha) or not (0.0 < alpha < 1.0):
+        raise ValueError(f"alpha must lie strictly in (0, 1), got {alpha}.")
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     x = x[np.isfinite(x)]
     y = y[np.isfinite(y)]
     nx, ny = len(x), len(y)
+    if nx == 0 or ny == 0:
+        raise ValueError(
+            f"welch_mean_diff_ci requires non-empty finite groups (got nx={nx}, ny={ny})."
+        )
+    if nx < 2 or ny < 2:
+        raise ValueError(
+            f"welch_mean_diff_ci requires at least 2 finite observations per group "
+            f"to compute sample variance (got nx={nx}, ny={ny})."
+        )
     mx, my = float(np.mean(x)), float(np.mean(y))
     vx, vy = float(np.var(x, ddof=1)), float(np.var(y, ddof=1))
     diff = mx - my
