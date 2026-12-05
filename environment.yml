@@ -10,18 +10,12 @@ dependencies:
   - pandas>=2.1
   - matplotlib>=3.8
   - seaborn>=0.13
-  - statsmodels>=0.14
-  - scikit-learn>=1.4
+  - h5py>=3.10
   - jupyterlab>=4.1
   - nbconvert>=7.16
   - ipykernel>=6.29
   - pytest>=8.0
-  - h5io>=0.2
-  - h5py>=3.10
-  - nilearn>=0.10
-  - pywavelets>=1.5
   - pip:
       - mne>=1.13
-      - mne-nirs>=0.7
-      - mne-connectivity>=0.7
-      - mne-bids>=0.15
+# Optional upstream compatibility testing (not required by the public workflow):
+#   pip install mne-nirs>=0.7

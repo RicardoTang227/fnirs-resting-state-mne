@@ -1,8 +1,8 @@
-# Resting-State fNIRS with MNE-Python and MNE-NIRS (Public Example)
+# Reproducible Resting-State fNIRS Workflow with MNE-Python (Public Example)
 
-A self-contained, reproducible resting-state fNIRS analysis workflow built on **MNE-Python** (`>=1.13`), **MNE-NIRS**, **NumPy**, and **SciPy**, demonstrated on publicly available CC0 data from OpenNeuro [`ds007738`](https://openneuro.org/datasets/ds007738) (`v1.0.0`, `doi:10.18112/openneuro.ds007738.v1.0.0`).
+A self-contained, reproducible resting-state fNIRS analysis workflow and scientific test suite primarily built on **MNE-Python** (`>=1.13`), with **NumPy** and **SciPy** providing supplementary functional connectivity and spectral (ALFF/fALFF) calculations, demonstrated on publicly available CC0 data from OpenNeuro [`ds007738`](https://openneuro.org/datasets/ds007738) (`v1.0.0`, `doi:10.18112/openneuro.ds007738.v1.0.0`).
 
-> **Scope Note:** This repository is an independent, community-developed tutorial and scientific test suite demonstrating resting-state fNIRS workflows with existing MNE/MNE-NIRS APIs. It is not an official MNE module or endorsed upstream tutorial.
+> **Scope & Upstream Positioning:** This repository demonstrates a reproducible application, integration, testing, and documentation of existing methods for resting-state fNIRS—covering preprocessing QC, optical density, TDDR, filtering, Modified Beer–Lambert Law conversion, Pearson functional connectivity, and ALFF/fALFF. It does **not** introduce new MNE algorithms or new signal-processing methods, and is not an official MNE module or endorsed upstream tutorial. Optical density, TDDR, SCI, MBLL, SOS IIR filtering, channel combination, and Welch PSD visualization all use existing **MNE-Python** functionality (`mne.preprocessing.nirs`, `mne.channels.combine_channels`, `raw.filter`, `raw.compute_psd`); **MNE-NIRS** (`mne-nirs`) is not directly imported or called by the analysis pipeline and is evaluated separately as a potential upstream documentation destination alongside MNE-Python's fNIRS gallery.
 
 ## Repository Contents
 
@@ -28,12 +28,13 @@ fnirs-resting-state-mne-public/
 └── figures/
     ├── public_example_qc_sensors.png
     ├── public_example_fc_topomap.png
+    ├── public_example_psd.png
     └── public_example_alff_falff.png
 ```
 
 ## Setup & Reproduction
 
-Create the isolated conda environment (`mne>=1.13` provides `beer_lambert_law(..., sd_distances=...)`), register the Jupyter kernel, and run the scientific test suite:
+Create the isolated conda environment (`mne>=1.13` provides `beer_lambert_law(..., sd_distances=...)` and requires `numpy>=2.1`), register the Jupyter kernel, and run the scientific test suite:
 
 ```bash
 conda env create -f environment.yml
@@ -42,22 +43,24 @@ python -m ipykernel install --user --name fnirs-mne --display-name "Python (fnir
 pytest tests -v
 ```
 
-A platform-specific package freeze for `macOS arm64 / Python 3.11.18` is provided in [`environment-osx-arm64.lock.txt`](environment-osx-arm64.lock.txt) for exact environment auditing on matching hardware; it is not universally portable across operating systems or CPU architectures.
+- `environment.yml` declares the minimal direct runtime, notebook, and test dependencies (`python=3.11`, `numpy>=2.1,<3`, `scipy`, `pandas`, `matplotlib`, `seaborn`, `h5py`, `jupyterlab`, `nbconvert`, `ipykernel`, `pytest`, and `mne>=1.13`).
+- An optional `mne-nirs` installation (`pip install mne-nirs>=0.7`) is documented as a comment inside [`environment.yml`](environment.yml) for future upstream compatibility testing only and is not required to run the public notebook or test suite.
+- [`environment-osx-arm64.lock.txt`](environment-osx-arm64.lock.txt) records the full `macOS arm64 / Python 3.11.18` developer environment (`fnirs-mne`) audited during development (including optional upstream ecosystem packages such as `mne-nirs`, `mne-connectivity`, `mne-bids`, `nilearn`, and `statsmodels`); it is platform-specific and not universally portable across operating systems or CPU architectures.
 
 Executing [`notebooks/06_public_resting_state_example.ipynb`](notebooks/06_public_resting_state_example.ipynb) downloads `sub-01/nirs/sub-01_task-resting_run-01_nirs.snirf` (`68.63 MiB`, CC0) on demand into `~/mne_data/openneuro-ds007738/` and verifies its SHA-256 digest before analysis.
 
 ## Mathematical & Methodological Conventions
 
-1. **Two-Stage Wavelength-Pair Quality Control:**
-   - **Stage 1 (pre-OD raw CW intensity):** Rejects complete source–detector pairs (`133/567` rejected; `434` forwarded) before `optical_density()` if either wavelength contains non-positive (`<= 0`, affecting `94` pairs), nonfinite, flatline, or high-CV (`> 15%`) samples. Excluding `<= 0` dropouts beforehand prevents MNE `optical_density()` from applying `abs(x)` and cross-channel minimum positive clamping prior to SCI.
-   - **Stage 2 (`optical_density()` + `scalp_coupling_index()`):** Converts only Stage-1 valid positive pairs to OD (`0` non-positive warnings) and removes `49/434` pairs with `SCI < 0.70`, retaining **`385/567`** complete pairs (`182` total rejected).
-2. **Optical Density, TDDR, and Filtering Branches:** Applies `optical_density` and `tddr`, then separates:
+1. **Two-Stage Wavelength-Pair Quality Control (`evaluate_wavelength_pair_qc()`):**
+   - **Stage 1 (pre-OD raw CW intensity):** Rejects complete source–detector pairs (`133/567` rejected; `434` forwarded) before `optical_density()` if either wavelength contains nonfinite values (`nonfinite`), non-positive intensities (`x <= 0.0`, tagged `nonpositive`, affecting `94` pairs), positive intensities below a positive floor (`0 < x < min_intensity`, tagged `below_min_intensity` when `min_intensity > 0`; equality `x == min_intensity` is accepted for positive thresholds, while exact `0.0` is always rejected when intensity checks are active), flatlines (`std <= 1e-12`, tagged `flatline`), or high CV (`> 15%`). Excluding `<= 0` dropouts beforehand prevents MNE `optical_density()` from applying `abs(x)` and cross-channel minimum positive clamping prior to SCI.
+   - **Stage 2 (`optical_density()` + `scalp_coupling_index()`):** Converts only Stage-1 valid positive pairs to OD (`0` non-positive warnings) and removes `49/434` pairs with `SCI < 0.70` (equality `SCI == 0.70` is accepted), retaining **`385/567`** complete pairs (`182` total rejected).
+2. **Optical Density, TDDR, and Filtering Branches:** Uses existing MNE-Python `optical_density` and `tddr` (`temporal_derivative_distribution_repair`), then separates:
    - **Band-pass (`0.01–0.20 Hz`)**: zero-phase 4th-order Butterworth SOS (`method='iir'`, `output='sos'`) for Pearson functional connectivity.
    - **Spectral Approach A (`0.01 Hz` high-pass, primary retained branch)**: zero-phase 4th-order Butterworth SOS retaining broadband power up to Nyquist ($\approx 4.49\text{ Hz}$).
    - **Spectral Approach B (no `0.01 Hz` high-pass, comparison branch)**: TDDR + MBLL with linear detrending only.
-3. **Modified Beer–Lambert Law:** `beer_lambert_law(ppf=6.0)` uses the SNIRF file's 3D source–detector distances (`15.55–42.29 mm`) to compute $\Delta[\text{HbO}]$ and $\Delta[\text{HbR}]$ (`uM`).
-4. **Functional Connectivity:** Computes channel-wise and geometric sensor-quadrant Pearson correlation (`r`) and Fisher *z* (`arctanh(r)`) for both HbO and HbR after applying the provisional `y -> -y` alignment into Neuromag head space (`get_ras_to_neuromag_trans`).
-5. **Filter-Conditioned ALFF & fALFF (`0.01–0.08 Hz`):** Follows Zang et al. (2007) and Zou et al. (2008) using the linearly detrended physical single-sided FFT amplitude (`2*|rfft|/N` for interior frequencies) alongside a `raw.compute_psd` MNE `Spectrum` demonstration. Under retained **Approach A**, two-pass `-6.02 dB` cutoff attenuation yields effective amplitude gains `0.516` (`0.01008 Hz`), `0.914` (`0.01344 Hz`), and `0.985` (`0.01680 Hz`), making outputs **filter-conditioned ALFF/fALFF estimates** (a `15 s` crop is used as a pragmatic shared-window choice aligning FC and spectral estimation on `297.48 s`, though residual edge effects may remain because `15 s` is shorter than the `100 s` `0.01 Hz` period and MNE's estimated `padlen = 52.5 s`). Approach B avoids high-pass attenuation but exhibits approximately `9x` greater residual sub-`0.01 Hz` spectral amplitude in this recording (`0.437` vs `0.049 uM`), consistent with stronger slow fluctuations or residual drift, without establishing their physiological origin or comprehensive crop sensitivity. fALFF is reported against both `[0.01, f_Nyq] Hz` and bounded `[0.01, 2.00] Hz` denominators.
+3. **Modified Beer–Lambert Law:** MNE-Python `beer_lambert_law(ppf=6.0)` uses the SNIRF file's 3D source–detector distances (`15.55–42.29 mm`) to compute $\Delta[\text{HbO}]$ and $\Delta[\text{HbR}]$ (`uM`).
+4. **Functional Connectivity:** Uses NumPy (`np.corrcoef`, `np.arctanh`) and MNE-Python (`mne.channels.combine_channels`) for channel-wise and geometric sensor-quadrant Pearson correlation (`r`) and Fisher *z* across both HbO and HbR after applying the provisional `y -> -y` alignment into Neuromag head space (`get_ras_to_neuromag_trans`). On the Fisher *z* heatmaps, self-correlation diagonal entries are masked rather than plotted as `0.00`, using a symmetric diverging scale covering all finite off-diagonal values without clipping (`[-2.1, 2.1]`).
+5. **Filter-Conditioned ALFF & fALFF (`0.01–0.08 Hz`):** Implements Zang et al. (2007) and Zou et al. (2008) in NumPy/SciPy (`compute_alff_falff`) using the linearly detrended physical single-sided FFT amplitude (`2*|rfft|/N` for interior frequencies), alongside a separate MNE `raw.compute_psd(method='welch', window='hann', n_fft=512, n_per_seg=512, n_overlap=256, remove_dc=True)` **Welch PSD demonstration plot** (`figures/public_example_psd.png`; exploratory overview only, not numerical cross-validation of the linear-detrended FFT ALFF/fALFF calculation). Signals whose detrended residual is numerically indistinguishable from zero under IEEE-754 float64 precision (`||r||_2 <= max(64, 16*sqrt(N)) * eps * ||x||_2`, e.g., constant signals or pure linear ramps leaving machine-epsilon rounding residuals) return `ALFF = 0.0` and `fALFF = NaN` rather than dividing negligible numerical noise. Under retained **Approach A**, two-pass `-6.02 dB` cutoff attenuation yields effective amplitude gains `0.516` (`0.01008 Hz`), `0.914` (`0.01344 Hz`), and `0.985` (`0.01680 Hz`), making outputs **filter-conditioned ALFF/fALFF estimates** (a `15 s` crop is used as a pragmatic shared-window choice aligning FC and spectral estimation on `297.48 s`, though residual edge effects may remain because `15 s` is shorter than the `100 s` `0.01 Hz` period and MNE's estimated `padlen = 52.5 s`). Approach B avoids high-pass attenuation but exhibits approximately `9x` greater residual sub-`0.01 Hz` spectral amplitude in this recording (`0.437` vs `0.049 uM`), consistent with stronger slow fluctuations or residual drift, without establishing their physiological vs. instrumental origin or comprehensive crop sensitivity. fALFF is reported against both `[0.01, f_Nyq] Hz` and bounded `[0.01, 2.00] Hz` denominators. Topomap figures use `extrapolate="local"` (`vlim=(0, None)` for nonnegative ALFF/fALFF) and pair HbO/HbR arrays with their respective `Info` structures (`raw_hbo_hp.info` and `raw_hbr_hp.info`).
 
 ## Scientific Limitations & Provisional Assumptions
 
@@ -66,12 +69,12 @@ Executing [`notebooks/06_public_resting_state_example.ipynb`](notebooks/06_publi
 - **Pre-OD raw dropout rejection (`<= 0`):** `ds007738` `sub-01` contains `0` strictly negative samples and `790` exact zero (`0.0`) dropout samples (`0.0237%`) across `150` channels (`94` pairs). Because MNE's `optical_density()` warns and clamps `<= 0` samples to the cross-channel positive minimum `min_`, all `94` affected pairs (among `133` Stage-1 rejections) are excluded cleanly in Stage 1 prior to `optical_density()` and `scalp_coupling_index()`.
 - **High-pass conditioning and 15 s edge crop:** Retaining the `0.01 Hz` SOS high-pass suppresses sub-`0.01 Hz` amplitude (approximately `9x` lower residual sub-`0.01 Hz` sum in this recording than Approach B) at the cost of lowest-bin attenuation (`0.516` at `0.01008 Hz`). The `15 s` crop is a pragmatic shared-window choice (`297.48 s`), and residual low-frequency edge effects may remain (`padlen = 52.5 s` is an estimated padding length based on filter ringing rather than a measured transient settling duration).
 - **Sensor quadrants vs. cortical anatomy:** Quadrant averages reflect channel midpoint `(x, y)` geometry in aligned Neuromag head space rather than MRI-coregistered brain parcels.
-- **Single-subject scope:** The notebook demonstrates the end-to-end single-subject pipeline; group inference requires running across participants in the full cohort.
+- **Single-subject scope:** The notebook demonstrates the end-to-end single-subject pipeline; group inference requires running across participants in a multi-subject cohort.
 
 ## Licensing
 
-- **Original code (`src/`, `tests/`, `notebooks/`):** [BSD-3-Clause](LICENSE) (`Copyright (c) 2026 Ricardo Tang`). External scientific libraries (`mne`, `mne-nirs`, `numpy`, `scipy`, `pandas`, `matplotlib`, `seaborn`) are imported from installed upstream distributions via their public APIs and retain their respective licenses.
-- **Demonstration data:** OpenNeuro `ds007738` v1.0.0 (`CC0-1.0`, Public Domain).
+- **Original code (`src/`, `tests/`, `notebooks/`):** [BSD-3-Clause](LICENSE) (`Copyright (c) 2026 Ricardo Tang`). No third-party library source code is redistributed in this repository; external scientific libraries (`mne`, `numpy`, `scipy`, `pandas`, `matplotlib`, `seaborn`, `h5py`) are installed separately from upstream distributions under their respective licenses.
+- **Demonstration data:** OpenNeuro `ds007738` v1.0.0 (`CC0-1.0`, Public Domain), downloaded on demand rather than bundled in Git.
 
 ## Scientific References
 

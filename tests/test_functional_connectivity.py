@@ -1,8 +1,12 @@
-"""Scientific regression tests for Pearson correlation and Fisher-z functional connectivity."""
+"""Scientific regression tests for Pearson correlation, Fisher z, and ROI extraction."""
 
+import warnings
+
+import mne
 import numpy as np
+import pytest
 
-from fnirs_rs_helpers import compute_pearson_fisher_z
+from fnirs_rs_helpers import compute_pearson_fisher_z, extract_roi_raw
 
 
 def test_identical_anticorrelated_orthogonal_and_fisher_z():
@@ -80,3 +84,46 @@ def test_single_channel_and_tiny_amplitude_fc():
     r_nan, z_nan = compute_pearson_fisher_z(arr_nan)
     assert r_nan.shape == (1, 1) and z_nan.shape == (1, 1)
     assert np.isnan(r_nan[0, 0]) and np.isnan(z_nan[0, 0])
+
+
+def test_extract_roi_raw_multi_single_missing_and_immutability():
+    """Verify extract_roi_raw handles multi-channel, 1-channel, empty/missing ROIs without mutating input."""
+    t = np.arange(100) / 10.0
+    data = np.vstack([
+        np.sin(2 * np.pi * 0.05 * t),
+        2.0 * np.cos(2 * np.pi * 0.05 * t),
+        3.0 * np.sin(2 * np.pi * 0.05 * t),
+        -1.0 * np.sin(2 * np.pi * 0.05 * t),
+    ])
+    ch_names = ["S1_D1 hbo", "S2_D2 hbo", "S3_D3 hbo", "S4_D4 hbo"]
+    info = mne.create_info(ch_names, sfreq=10.0, ch_types="hbo")
+    raw_in = mne.io.RawArray(data.copy(), info, verbose=False)
+    orig_snapshot = raw_in.get_data().copy()
+
+    # Normal + mixed multi-channel and single-channel ROIs preserve exact key order without warnings
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        roi_mixed = extract_roi_raw(raw_in, {"ROI_A": [0, 2], "ROI_Solo": [1], "ROI_B": [2, 3]})
+        roi_single_only = extract_roi_raw(raw_in, {"Solo": [1]})
+    assert not caught
+    assert roi_mixed.ch_names == ["ROI_A", "ROI_Solo", "ROI_B"]
+    np.testing.assert_allclose(roi_mixed.get_data()[0], data[[0, 2]].mean(axis=0), rtol=1e-14, atol=1e-15)
+    np.testing.assert_allclose(roi_mixed.get_data()[1], data[1], rtol=1e-14, atol=1e-15)
+    np.testing.assert_allclose(roi_mixed.get_data()[2], data[[2, 3]].mean(axis=0), rtol=1e-14, atol=1e-15)
+
+    assert roi_single_only.ch_names == ["Solo"]
+    np.testing.assert_allclose(roi_single_only.get_data()[0], data[1], rtol=1e-14, atol=1e-15)
+
+    # Empty ROI dictionary or 0-channel ROI group raises explicit ValueError
+    with pytest.raises(ValueError, match="at least one"):
+        extract_roi_raw(raw_in, {})
+    with pytest.raises(ValueError, match="0 channels"):
+        extract_roi_raw(raw_in, {"ROI_A": [0, 1], "ROI_Empty": []})
+
+    # Out-of-range channel index fails explicitly
+    with pytest.raises((IndexError, ValueError)):
+        extract_roi_raw(raw_in, {"ROI_Bad": [99]})
+
+    # Input Raw object remains completely unchanged
+    assert raw_in.ch_names == ch_names
+    np.testing.assert_array_equal(raw_in.get_data(), orig_snapshot)

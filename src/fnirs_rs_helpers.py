@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Iterable, Sequence
+from typing import Sequence
 
 import mne
 import numpy as np
@@ -75,11 +75,20 @@ def evaluate_wavelength_pair_qc(
     """Evaluate channel-pair quality control across non-contiguous or shuffled channels.
 
     A source-detector pair fails if ANY constituent wavelength exhibits:
-    - nonfinite values,
-    - intensity <= ``min_intensity`` (when ``min_intensity`` >= 0),
-    - standard deviation <= ``min_std`` (flatline / saturated constant channel),
-    - coefficient of variation (``ddof=1``) > ``cv_threshold_pct``, or
-    - ``sci_scores < sci_threshold`` (when provided).
+    - nonfinite values (``<wl>:nonfinite``),
+    - when ``min_intensity >= 0.0``:
+      - non-positive intensities ``x <= 0.0`` (``<wl>:nonpositive``; exact ``0.0`` is always
+        rejected when intensity checks are active),
+      - strictly positive intensities below a positive threshold
+        ``0.0 < x < min_intensity`` (``<wl>:below_min_intensity``; equality
+        ``x == min_intensity`` for ``min_intensity > 0.0`` is accepted),
+    - standard deviation <= ``min_std`` (``<wl>:flatline``),
+    - non-positive mean intensity ``mean <= 0`` (``<wl>:nonpositive_mean``),
+    - coefficient of variation (``ddof=1``) > ``cv_threshold_pct`` (``<wl>:cv><thresh>``), or
+    - ``sci_scores < sci_threshold`` or nonfinite SCI (``<wl>:sci<<thresh>``; equality
+      ``sci == sci_threshold`` is accepted).
+
+    Passing ``min_intensity < 0.0`` disables the raw intensity floor check.
     """
     pairs, errors = parse_fnirs_sd_pairs(raw.ch_names, expected_wavelengths=expected_wavelengths)
     if errors:
@@ -100,26 +109,30 @@ def evaluate_wavelength_pair_qc(
                 pair_bad = True
                 reasons.append(f"{wl:g}:nonfinite")
                 wl_cvs[wl] = np.nan
-                continue
-            mean_val = float(np.mean(x))
-            std_val = float(np.std(x, ddof=1)) if x.size > 1 else 0.0
-            if np.any(x <= min_intensity):
-                pair_bad = True
-                reasons.append(f"{wl:g}:nonpositive")
-            if std_val <= min_std:
-                pair_bad = True
-                reasons.append(f"{wl:g}:flatline")
-                wl_cvs[wl] = 0.0
-            elif mean_val <= 0:
-                pair_bad = True
-                reasons.append(f"{wl:g}:nonpositive_mean")
-                wl_cvs[wl] = np.inf
             else:
-                cv = (std_val / mean_val) * 100.0
-                wl_cvs[wl] = cv
-                if cv > cv_threshold_pct:
+                mean_val = float(np.mean(x))
+                std_val = float(np.std(x, ddof=1)) if x.size > 1 else 0.0
+                if min_intensity >= 0.0:
+                    if np.any(x <= 0.0):
+                        pair_bad = True
+                        reasons.append(f"{wl:g}:nonpositive")
+                    if min_intensity > 0.0 and np.any((x > 0.0) & (x < min_intensity)):
+                        pair_bad = True
+                        reasons.append(f"{wl:g}:below_min_intensity")
+                if std_val <= min_std:
                     pair_bad = True
-                    reasons.append(f"{wl:g}:cv>{cv_threshold_pct}")
+                    reasons.append(f"{wl:g}:flatline")
+                    wl_cvs[wl] = 0.0
+                elif mean_val <= 0:
+                    pair_bad = True
+                    reasons.append(f"{wl:g}:nonpositive_mean")
+                    wl_cvs[wl] = np.inf
+                else:
+                    cv = (std_val / mean_val) * 100.0
+                    wl_cvs[wl] = cv
+                    if cv > cv_threshold_pct:
+                        pair_bad = True
+                        reasons.append(f"{wl:g}:cv>{cv_threshold_pct}")
 
             if sci_scores is not None and sci_threshold is not None:
                 if not np.isfinite(sci_scores[idx]) or sci_scores[idx] < sci_threshold:
@@ -160,7 +173,13 @@ def extract_roi_raw(
     raw_hb: mne.io.BaseRaw,
     roi_groups: dict[str, Sequence[int]],
 ) -> mne.io.BaseRaw:
-    """Create an ROI Raw object without calling combine_channels on 1-channel ROIs."""
+    """Create an ROI Raw object without calling ``combine_channels`` on 1-channel ROIs.
+
+    Raises ``ValueError`` if ``roi_groups`` is empty or any group has 0 channel indices.
+    Does not mutate the input ``raw_hb`` object.
+    """
+    if not roi_groups:
+        raise ValueError("roi_groups must contain at least one ROI group.")
     single_raws = []
     multi_groups = {}
     for name, indices in roi_groups.items():
@@ -200,11 +219,25 @@ def compute_amplitude_spectrum(
       and even-length Nyquist (bin -1) are scaled by ``1/N`` and all interior positive
       frequencies are scaled by ``2/N``, so a unit sinusoid ``A * sin(2*pi*f*t)`` on an
       FFT grid bin recovers exact amplitude ``A``.
+
+    Numerical degeneracy after detrending
+    -------------------------------------
+    When ``detrend`` is enabled (``"linear"`` or ``"constant"``), signals whose detrended
+    residual is numerically indistinguishable from zero under IEEE-754 float64 arithmetic
+    (specifically ``||r||_2 <= max(64.0, 16.0 * sqrt(N)) * eps * ||x||_2``, reflecting the
+    ``O(kappa * sqrt(N) * eps)`` backward/projection rounding error of OLS linear detrending
+    where ``kappa([t/N, 1]) ~ 3.73``) are zeroed exactly rather than returning machine-precision
+    rounding spectra.
     """
+    if convention not in ("rfft_unscaled", "rfft_single_sided"):
+        raise ValueError(f"Unknown spectrum convention: {convention!r}")
+
     arr = np.asarray(x, dtype=float)
     squeeze = arr.ndim == 1
     if squeeze:
         arr = arr[np.newaxis, :]
+    if arr.ndim != 2:
+        raise ValueError(f"Expected 1D or 2D array, got shape {arr.shape}.")
     if not np.all(np.isfinite(arr)):
         raise ValueError("Input contains NaN or infinite values.")
 
@@ -219,27 +252,34 @@ def compute_amplitude_spectrum(
     amp = np.zeros((arr.shape[0], len(freqs)), dtype=float)
 
     if np.any(~is_const):
-        non_const = arr[~is_const]
+        orig_sub = arr[~is_const]
         if detrend is not None:
-            non_const = signal.detrend(non_const, axis=-1, type=detrend)
-        mag = np.abs(np.fft.rfft(non_const, axis=-1))
-        if convention == "rfft_unscaled":
-            amp_sub = mag / n_times
-        elif convention == "rfft_single_sided":
-            amp_sub = mag / n_times
-            if n_times % 2 == 0:
-                amp_sub[..., 1:-1] *= 2.0
-            else:
-                amp_sub[..., 1:] *= 2.0
+            work_sub = signal.detrend(orig_sub, axis=-1, type=detrend)
+            # Scale-relative numerical degeneracy check tied to OLS detrend precision.
+            rel_tol = max(64.0, 16.0 * float(np.sqrt(n_times))) * float(np.finfo(float).eps)
+            orig_norm = np.linalg.norm(orig_sub, axis=-1)
+            res_norm = np.linalg.norm(work_sub, axis=-1)
+            active = (orig_norm > 0.0) & (res_norm > rel_tol * orig_norm)
         else:
-            raise ValueError(f"Unknown spectrum convention: {convention!r}")
-        amp[~is_const] = amp_sub
+            work_sub = orig_sub
+            active = np.ones(orig_sub.shape[0], dtype=bool)
 
-    if np.any(is_const):
-        if convention not in ("rfft_unscaled", "rfft_single_sided"):
-            raise ValueError(f"Unknown spectrum convention: {convention!r}")
-        if detrend is None:
-            amp[is_const, 0] = np.abs(arr[is_const, 0])
+        if np.any(active):
+            mag = np.abs(np.fft.rfft(work_sub[active], axis=-1))
+            if convention == "rfft_unscaled":
+                amp_act = mag / n_times
+            else:
+                amp_act = mag / n_times
+                if n_times % 2 == 0:
+                    amp_act[..., 1:-1] *= 2.0
+                else:
+                    amp_act[..., 1:] *= 2.0
+            amp_sub = np.zeros((orig_sub.shape[0], len(freqs)), dtype=float)
+            amp_sub[active] = amp_act
+            amp[~is_const] = amp_sub
+
+    if np.any(is_const) and detrend is None:
+        amp[is_const, 0] = np.abs(arr[is_const, 0])
 
     if squeeze:
         return freqs, amp[0]
@@ -258,8 +298,11 @@ def compute_alff_falff(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute ALFF and broadband fALFF from the same broadband spectrum.
 
-    Scale-invariant for nonzero amplitude scaling; returns ``np.nan`` for fALFF
-    only when total denominator amplitude over ``[total_fmin, total_fmax]`` is 0.
+    Scale-invariant for nonzero amplitude scaling. Returns ``ALFF = 0.0`` and
+    ``fALFF = np.nan`` whenever a signal is constant (with detrending enabled),
+    all-zero, or numerically degenerate after detrending (e.g., pure linear ramps
+    leaving only floating-point rounding residuals), or whenever the total
+    denominator over ``[total_fmin, total_fmax]`` vanishes (undefined ``0 / 0`` ratio).
     Raises ``ValueError`` for invalid or empty frequency bands.
     """
     if not np.isfinite(sfreq) or sfreq <= 0.0:

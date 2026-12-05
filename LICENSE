@@ -29,18 +29,17 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 -------------------------------------------------------------------------------
-Third-Party Attributions & Data License Notes
+Third-Party & Demonstration Data Notes
 -------------------------------------------------------------------------------
 
 - Original analysis source code (`src/`, `tests/`) and tutorial notebooks
   (`notebooks/`) in this repository are licensed under the BSD 3-Clause License
   above (`Copyright (c) 2026 Ricardo Tang`).
-- Third-party scientific Python dependencies (`mne`, `mne-nirs`,
-  `mne-connectivity`, `mne-bids`, `numpy`, `scipy`, `pandas`, `matplotlib`,
-  `seaborn`, `scikit-learn`, `statsmodels`, `h5io`, `h5py`, `nilearn`,
-  `PyWavelets`) are imported from installed upstream distributions and retain
-  their respective upstream open-source licenses and copyrights.
-- Public demonstration data used by `notebooks/06_public_resting_state_example.ipynb`
+- No third-party Python package source code is redistributed in this
+  repository; runtime dependencies (such as MNE-Python, NumPy, SciPy, pandas,
+  Matplotlib, seaborn, and h5py) are installed from upstream distributions
+  under their respective licenses.
+- Public demonstration data referenced by `notebooks/06_public_resting_state_example.ipynb`
   is from OpenNeuro `ds007738` v1.0.0 (`Whole-Head Cocktail Party fNIRS`,
-  `doi:10.18112/openneuro.ds007738.v1.0.0`, Duwadi et al.), distributed under
-  CC0-1.0 (Public Domain).
+  `doi:10.18112/openneuro.ds007738.v1.0.0`, Duwadi et al.), downloaded on demand
+  under CC0-1.0 (Public Domain) and not bundled in Git.
