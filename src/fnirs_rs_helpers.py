@@ -225,11 +225,18 @@ def compute_amplitude_spectrum(
     When ``detrend`` is enabled (``"linear"`` or ``"constant"``), the input is first centered
     by subtracting its sample mean (removing large DC offsets before regression), and
     ``detrend="linear"`` uses orthogonal projection onto the centered time vector
-    ``u = np.arange(N) - (N - 1) / 2`` (condition number 1.0). A signal is treated as
-    numerically degenerate when its detrended residual RMS does not exceed the combined
-    float64 regression and representation precision floor:
-    ``rms(r) <= 16 * hypot(eps * rms(x - mean(x)), rms(spacing(|x|)))``, returning exact
-    zero spectrum rather than dividing negligible machine-precision residuals.
+    ``u = np.arange(N) - (N - 1) / 2`` (condition number 1.0). The detrended residual
+    RMS is compared against a dual float64 precision scale combining two distinct error
+    sources: (1) floating-point arithmetic rounding during regression and residual
+    subtraction (``eps * rms(x - mean(x))``), and (2) IEEE-754 float64 representation
+    quantization loss from storing small oscillations on top of a large DC offset
+    (``rms(spacing(|x|))``, via ``hypot(eps * rms(xc), rms(ULP(x)))``). The factor ``16``
+    in ``rms(r) <= 16 * hypot(eps * rms(xc), rms(ULP(x)))`` is an empirical conservative
+    numerical safety factor (not a formally proven universal bound) selected from
+    sensitivity testing across ``4, 8, 16, 32``. Signals falling at or below this bound
+    yield an exact zero spectrum rather than dividing residual rounding noise. Because
+    float64 quantization limits representability under extreme DC offsets, arbitrarily
+    small oscillations near or below ULP precision cannot be recovered cleanly.
     """
     if convention not in ("rfft_unscaled", "rfft_single_sided"):
         raise ValueError(f"Unknown spectrum convention: {convention!r}")
@@ -273,6 +280,8 @@ def compute_amplitude_spectrum(
                 else:
                     work_sub = xc
 
+            # Separate regression rounding (eps * rms_xc) and float64 ULP representation limit (ulp_rms);
+            # 16 is a conservative empirical safety factor rather than a formal universal proof bound.
             eps = float(np.finfo(float).eps)
             inv_sqrt_n = 1.0 / float(np.sqrt(n_times))
             rms_xc = np.linalg.norm(xc, axis=-1) * inv_sqrt_n
@@ -423,7 +432,11 @@ def welch_mean_diff_ci(x: np.ndarray, y: np.ndarray, alpha: float = 0.05) -> dic
     """Two-sample Welch t-test with Welch-Satterthwaite CI for mean(x) - mean(y).
 
     Raises ``ValueError`` if either group has fewer than 2 finite observations or if
-    ``alpha`` is not strictly in ``(0, 1)``.
+    ``alpha`` is not strictly in ``(0, 1)``. When both groups have zero sample variance,
+    ``mean_diff`` is preserved while inferential fields (``ci_low``, ``ci_high``, ``t``,
+    ``p``, ``df``) are returned as ``np.nan`` because standard error and degrees of
+    freedom are undefined. When only one group has zero variance, Welch's formula reduces
+    cleanly to the one-sample t-test against the constant group's mean (``df = n_var - 1``).
     """
     if not np.isfinite(alpha) or not (0.0 < alpha < 1.0):
         raise ValueError(f"alpha must lie strictly in (0, 1), got {alpha}.")
@@ -446,12 +459,17 @@ def welch_mean_diff_ci(x: np.ndarray, y: np.ndarray, alpha: float = 0.05) -> dic
     diff = mx - my
     se = float(np.sqrt(vx / nx + vy / ny))
     if se == 0.0:
-        return {"mean_diff": diff, "ci_low": diff, "ci_high": diff, "t": np.nan, "p": np.nan, "df": np.nan}
+        return {"mean_diff": diff, "ci_low": np.nan, "ci_high": np.nan, "t": np.nan, "p": np.nan, "df": np.nan}
     num = (vx / nx + vy / ny) ** 2
     den = (vx / nx) ** 2 / (nx - 1) + (vy / ny) ** 2 / (ny - 1)
     df = float(num / den)
     t_crit = float(stats.t.ppf(1.0 - alpha / 2.0, df=df))
-    t_stat, p_val = stats.ttest_ind(x, y, equal_var=False)
+    if vx == 0.0 or vy == 0.0:
+        # Exact Welch reduction when one group is constant avoids SciPy moment precision warnings
+        t_stat = diff / se
+        p_val = 2.0 * float(stats.t.sf(abs(t_stat), df=df))
+    else:
+        t_stat, p_val = stats.ttest_ind(x, y, equal_var=False)
     return {
         "mean_diff": diff,
         "ci_low": diff - t_crit * se,

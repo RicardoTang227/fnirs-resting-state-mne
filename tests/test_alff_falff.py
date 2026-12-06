@@ -268,3 +268,66 @@ def test_linear_ramp_degeneracy_and_multichannel_scale_invariance():
     np.testing.assert_allclose(falff_2d[4], f_c2, rtol=1e-12)
     np.testing.assert_array_equal(alff_2d[5:], 0.0)
     assert np.all(np.isnan(falff_2d[5:]))
+
+
+def test_near_threshold_numerical_classification_boundaries():
+    """Test classification across ~0.5x, ~1x, ~2x, and ~4x of the dual AC/ULP bound (rms_r > bound).
+
+    Note: This verifies numerical float64 representability classification under the ``>`` (strict)
+    vs ``<=`` (degenerate) boundary; falling at or below the bound does NOT prove biological absence.
+    """
+    fs = 20.0
+    n = 2400
+    t = np.arange(n) / fs
+    eps = float(np.finfo(float).eps)
+    trend = 1e6 + 0.001 * t
+    sin = np.sin(2 * np.pi * 0.05 * t)
+
+    # Compute exact bound on the baseline large-offset linear trend
+    mean_tr = float(np.mean(trend))
+    xc_tr = trend - mean_tr
+    u = np.arange(n, dtype=float) - 0.5 * (n - 1)
+    u_unit = u / float(np.linalg.norm(u))
+    inv_sqrt_n = 1.0 / float(np.sqrt(n))
+    rms_xc = float(np.linalg.norm(xc_tr)) * inv_sqrt_n
+    ulp_rms = float(np.linalg.norm(np.spacing(np.abs(trend)))) * inv_sqrt_n
+    bound = 16.0 * float(np.hypot(eps * rms_xc, ulp_rms))
+
+    # Measure residual RMS ratio for sinusoid scaled around 0.5x, 1.0x, 2.0x, and 4.0x bound.
+    # For 1.0x boundary check both strictly <= 1.0 (degenerate) and just > 1.0 (accepted),
+    # verifying exact classification against each signal's own computed bound.
+    def _signal_bound_and_rms(sig):
+        xc = sig - np.mean(sig)
+        r = xc - float(np.dot(xc, u_unit)) * u_unit
+        rms_r = float(np.linalg.norm(r)) * inv_sqrt_n
+        b = 16.0 * float(np.hypot(eps * (float(np.linalg.norm(xc)) * inv_sqrt_n), float(np.linalg.norm(np.spacing(np.abs(sig)))) * inv_sqrt_n))
+        return rms_r, b
+
+    # 0.5x threshold -> strictly <= bound -> degenerate (ALFF=0, fALFF=NaN)
+    sig_half = trend + (0.5 * np.sqrt(2.0) * bound) * sin
+    rms_half, b_half = _signal_bound_and_rms(sig_half)
+    assert rms_half <= b_half
+    a_h, f_h = compute_alff_falff(sig_half, sfreq=fs)
+    assert a_h == 0.0 and np.isnan(f_h)
+
+    # ~1.0x threshold (exact boundary test: <= bound yields degenerate)
+    sig_1x_sub = trend + (1.0 * np.sqrt(2.0) * bound) * sin
+    rms_1s, b_1s = _signal_bound_and_rms(sig_1x_sub)
+    assert 0.95 * b_1s < rms_1s <= b_1s  # slightly < 1.0x due to projection onto linear u
+    a_1s, f_1s = compute_alff_falff(sig_1x_sub, sfreq=fs)
+    assert a_1s == 0.0 and np.isnan(f_1s)
+
+    # Strictly above 1.0x threshold (e.g. ~1.05x bound) -> valid nonzero ALFF and finite fALFF
+    sig_1x_over = trend + (1.06 * np.sqrt(2.0) * bound) * sin
+    rms_1o, b_1o = _signal_bound_and_rms(sig_1x_over)
+    assert b_1o < rms_1o < 1.1 * b_1o
+    a_1o, f_1o = compute_alff_falff(sig_1x_over, sfreq=fs)
+    assert a_1o > 0.0 and np.isfinite(f_1o)
+
+    # 2x and 4x threshold -> active and recovered cleanly
+    for mult_t in (2.0, 4.0):
+        sig_m = trend + (mult_t * np.sqrt(2.0) * bound) * sin
+        rms_m, b_m = _signal_bound_and_rms(sig_m)
+        assert rms_m > 1.9 * b_m
+        a_m, f_m = compute_alff_falff(sig_m, sfreq=fs)
+        assert a_m > 0.0 and np.isfinite(f_m)
