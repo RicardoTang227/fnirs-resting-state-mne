@@ -6,6 +6,7 @@ import pytest
 
 from fnirs_rs_helpers import (
     evaluate_wavelength_pair_qc,
+    map_qc_to_sd_pair_locations,
     parse_fnirs_sd_pairs,
     reorder_and_validate_pairs,
 )
@@ -221,3 +222,105 @@ def test_duplicate_names_in_mne_create_info_warn_explicitly():
         raw_dup = _make_raw(dup_names, np.ones((3, 20)))
     with pytest.raises(ValueError):
         evaluate_wavelength_pair_qc(raw_dup)
+
+
+
+def test_map_qc_to_sd_pair_locations_preserves_identity_and_coords():
+    """Verify two-stage QC-to-pair spatial mapping without wavelength duplication, jitter, or index drift."""
+    n = 200
+    t = np.linspace(0, 2 * np.pi, n)
+    good = 1.0 + 0.01 * np.sin(t)
+    s1_zero = good.copy()
+    s1_zero[10] = 0.0  # S1_D1 rejected in Stage 1
+
+    # Shuffled non-contiguous input channel order across 4 pairs (8 wavelength channels)
+    # Note S4_D4 deliberately shares identical midpoint coordinates with S3_D3 to verify no deduplication collision or jitter.
+    ch_names = [
+        "S3_D3 850", "S1_D1 760", "S4_D4 760", "S2_D2 850",
+        "S2_D2 760", "S1_D1 850", "S3_D3 760", "S4_D4 850",
+    ]
+    data = [good, s1_zero, good, good, good, good, good, good]
+    raw_orig = _make_raw(ch_names, data)
+
+    pair_locs = {
+        "S1_D1": (np.array([0.010, -0.020, 0.050]), np.array([0.005, -0.020, 0.050]), np.array([0.015, -0.020, 0.050])),
+        "S2_D2": (np.array([-0.030, 0.040, 0.060]), np.array([-0.035, 0.040, 0.060]), np.array([-0.025, 0.040, 0.060])),
+        "S3_D3": (np.array([0.045, 0.015, 0.055]), np.array([0.040, 0.015, 0.055]), np.array([0.050, 0.015, 0.055])),
+        "S4_D4": (np.array([0.045, 0.015, 0.055]), np.array([0.045, 0.010, 0.055]), np.array([0.045, 0.020, 0.055])),
+    }
+    for ch in raw_orig.info["chs"]:
+        pid = ch["ch_name"].split()[0]
+        mid, src, det = pair_locs[pid]
+        ch["loc"][:3] = mid
+        ch["loc"][3:6] = src
+        ch["loc"][6:9] = det
+        ch["coord_frame"] = mne.io.constants.FIFF.FIFFV_COORD_HEAD
+
+    qc1 = evaluate_wavelength_pair_qc(raw_orig, expected_wavelengths=(760.0, 850.0), min_intensity=0.0)
+    assert qc1["n_pairs_total"] == 4
+    assert qc1["n_pairs_good"] == 3
+
+    # Drop Stage-1 failed pair AND reverse remaining order before Stage 2 to verify ID-based lookup
+    s1_survivors = [ch for ch in raw_orig.ch_names if ch not in set(qc1["bad_ch_names"])]
+    raw_s1_reordered = raw_orig.copy().pick(list(reversed(s1_survivors)))
+    # Assign SCI by pair ID on raw_s1_reordered: S2_D2 fails (<0.70), S3_D3 and S4_D4 pass (>=0.70)
+    sci_map = {"S2_D2": 0.45, "S3_D3": 0.91, "S4_D4": 0.70}
+    sci_scores = np.array([sci_map[ch.split()[0]] for ch in raw_s1_reordered.ch_names])
+    qc2 = evaluate_wavelength_pair_qc(
+        raw_s1_reordered,
+        expected_wavelengths=(760.0, 850.0),
+        cv_threshold_pct=np.inf,
+        min_std=-np.inf,
+        min_intensity=-np.inf,
+        sci_scores=sci_scores,
+        sci_threshold=0.70,
+    )
+
+    cov = map_qc_to_sd_pair_locations(raw_orig, qc1, qc2, expected_wavelengths=(760.0, 850.0))
+
+    # Counts & conservation identities (no double counting across 8 wavelength channels)
+    assert cov["n_original"] == 4
+    assert cov["n_stage1_retained"] + cov["n_stage1_rejected"] == cov["n_original"]
+    assert cov["n_stage2_retained"] + cov["n_stage2_rejected"] == cov["n_stage1_retained"]
+    assert cov["n_final_retained"] + cov["n_stage2_rejected"] + cov["n_stage1_rejected"] == cov["n_original"]
+    assert (cov["n_stage1_rejected"], cov["n_stage2_rejected"], cov["n_final_retained"]) == (1, 1, 2)
+
+    # Every original pair appears once with exact final status and unmodified coordinates
+    by_id = {r["pair_id"]: r for r in cov["records"]}
+    assert len(cov["records"]) == len(by_id) == 4
+    assert by_id["S1_D1"]["final_status"] == "stage1_rejected"
+    assert by_id["S2_D2"]["final_status"] == "stage2_rejected"
+    assert by_id["S3_D3"]["final_status"] == "final_retained"
+    assert by_id["S4_D4"]["final_status"] == "final_retained"
+
+    for pid, (mid, _, _) in pair_locs.items():
+        np.testing.assert_array_equal(by_id[pid]["midpoint_m"], mid)
+
+    # Representative channels belong strictly to 760 nm (one per S-D pair) and partition cleanly
+    groups = cov["group_rep_ch_names"]
+    assert set(groups["original"]) == {"S1_D1 760", "S2_D2 760", "S3_D3 760", "S4_D4 760"}
+    assert set(groups["stage1_rejected"]) == {"S1_D1 760"}
+    assert set(groups["stage2_rejected"]) == {"S2_D2 760"}
+    assert set(groups["final_retained"]) == {"S3_D3 760", "S4_D4 760"}
+
+
+def test_map_qc_to_sd_pair_locations_rejects_mismatched_coords_or_stage2():
+    """Verify helper refuses silently plotting when wavelength coordinates disagree or Stage-2 keys drift."""
+    n = 100
+    good = 1.0 + 0.01 * np.sin(np.linspace(0, 2 * np.pi, n))
+    raw = _make_raw(["S1_D1 760", "S1_D1 850", "S2_D2 760", "S2_D2 850"], [good, good, good, good])
+    for ch in raw.info["chs"]:
+        ch["loc"][:9] = 0.01
+    qc1 = evaluate_wavelength_pair_qc(raw, expected_wavelengths=(760.0, 850.0))
+    qc2 = evaluate_wavelength_pair_qc(raw, expected_wavelengths=(760.0, 850.0), sci_scores=np.full(4, 0.9), sci_threshold=0.7)
+
+    # Mismatched midpoint between 760 and 850 of S1_D1 must raise ValueError
+    raw_bad_coord = raw.copy()
+    raw_bad_coord.info["chs"][1]["loc"][0] = 0.05
+    with pytest.raises(ValueError, match="Mismatched spatial coordinates"):
+        map_qc_to_sd_pair_locations(raw_bad_coord, qc1, qc2, expected_wavelengths=(760.0, 850.0))
+
+    # Missing pair in Stage-2 results must raise ValueError
+    qc2_incomplete = {"pair_results": {"S1_D1": qc2["pair_results"]["S1_D1"]}}
+    with pytest.raises(ValueError, match="do not match Stage-1 retained"):
+        map_qc_to_sd_pair_locations(raw, qc1, qc2_incomplete, expected_wavelengths=(760.0, 850.0))

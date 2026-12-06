@@ -169,6 +169,108 @@ def reorder_and_validate_pairs(
     return raw.copy().pick(ordered_names)
 
 
+def map_qc_to_sd_pair_locations(
+    raw_orig: mne.io.BaseRaw,
+    qc_stage1: dict,
+    qc_stage2: dict,
+    expected_wavelengths: Sequence[float] = (690.0, 830.0),
+    coord_atol: float = 1e-9,
+) -> dict:
+    """Map two-stage QC statuses onto unique source-detector pair spatial locations.
+
+    Associates Stage-1 (pre-OD) and Stage-2 (SCI on Stage-1 survivors) QC outcomes by
+    canonical ``"S<src>_D<det>"`` pair identifier rather than post-drop row indices, verifies
+    that all wavelengths belonging to a pair share identical finite head/probe coordinates,
+    and returns exactly one spatial entry per pair without modifying coordinates.
+    """
+    pairs, errors = parse_fnirs_sd_pairs(raw_orig.ch_names, expected_wavelengths=expected_wavelengths)
+    if errors:
+        raise ValueError("Invalid fNIRS wavelength pairing:\n  " + "\n  ".join(errors))
+
+    s1_results = qc_stage1.get("pair_results")
+    s2_results = qc_stage2.get("pair_results")
+    if s1_results is None or s2_results is None:
+        raise ValueError("qc_stage1 and qc_stage2 must contain 'pair_results'.")
+    if set(s1_results.keys()) != set(pairs.keys()):
+        raise ValueError("qc_stage1 pair_results keys do not match raw_orig S-D pairs.")
+
+    s1_good_ids = {pid for pid, res in s1_results.items() if res["good"]}
+    if set(s2_results.keys()) != s1_good_ids:
+        raise ValueError("qc_stage2 pair_results keys do not match Stage-1 retained S-D pairs.")
+
+    expected_sorted = tuple(sorted(float(w) for w in expected_wavelengths))
+    ref_wl = expected_sorted[0]
+    chs = raw_orig.info["chs"]
+
+    records = []
+    stage1_retained: list[str] = []
+    stage1_rejected: list[str] = []
+    stage2_rejected: list[str] = []
+    final_retained: list[str] = []
+
+    for pair_id, wl_map in pairs.items():
+        ref_idx = wl_map[ref_wl]
+        ref_ch = chs[ref_idx]
+        ref_loc = np.asarray(ref_ch["loc"], dtype=float)
+        ref_frame = int(ref_ch["coord_frame"])
+        if not np.all(np.isfinite(ref_loc[:9])):
+            raise ValueError(f"Nonfinite spatial coordinates for pair {pair_id} ({raw_orig.ch_names[ref_idx]}).")
+
+        for wl in expected_sorted[1:]:
+            ch = chs[wl_map[wl]]
+            loc = np.asarray(ch["loc"], dtype=float)
+            if int(ch["coord_frame"]) != ref_frame:
+                raise ValueError(f"Mismatched coord_frame across wavelengths for pair {pair_id}.")
+            if not np.all(np.isfinite(loc[:9])) or float(np.max(np.abs(loc[:9] - ref_loc[:9]))) > coord_atol:
+                raise ValueError(f"Mismatched spatial coordinates across wavelengths for pair {pair_id}.")
+
+        s1_good = bool(s1_results[pair_id]["good"])
+        s2_good = bool(s2_results[pair_id]["good"]) if s1_good else False
+        if not s1_good:
+            final_status = "stage1_rejected"
+            stage1_rejected.append(raw_orig.ch_names[ref_idx])
+        elif not s2_good:
+            final_status = "stage2_rejected"
+            stage1_retained.append(raw_orig.ch_names[ref_idx])
+            stage2_rejected.append(raw_orig.ch_names[ref_idx])
+        else:
+            final_status = "final_retained"
+            stage1_retained.append(raw_orig.ch_names[ref_idx])
+            final_retained.append(raw_orig.ch_names[ref_idx])
+
+        records.append({
+            "pair_id": pair_id,
+            "rep_ch_name": raw_orig.ch_names[ref_idx],
+            "midpoint_m": ref_loc[:3].copy(),
+            "source_pos_m": ref_loc[3:6].copy(),
+            "detector_pos_m": ref_loc[6:9].copy(),
+            "stage1_passed": s1_good,
+            "stage2_passed": s2_good,
+            "final_status": final_status,
+        })
+
+    midpoints_m = np.vstack([r["midpoint_m"] for r in records]) if records else np.empty((0, 3), dtype=float)
+    rep_ch_names = [r["rep_ch_name"] for r in records]
+    return {
+        "n_original": len(records),
+        "n_stage1_retained": len(stage1_retained),
+        "n_stage1_rejected": len(stage1_rejected),
+        "n_stage2_retained": len(final_retained),
+        "n_stage2_rejected": len(stage2_rejected),
+        "n_final_retained": len(final_retained),
+        "rep_ch_names": rep_ch_names,
+        "group_rep_ch_names": {
+            "original": rep_ch_names,
+            "stage1_retained": stage1_retained,
+            "stage1_rejected": stage1_rejected,
+            "stage2_rejected": stage2_rejected,
+            "final_retained": final_retained,
+        },
+        "midpoints_m": midpoints_m,
+        "records": records,
+    }
+
+
 def extract_roi_raw(
     raw_hb: mne.io.BaseRaw,
     roi_groups: dict[str, Sequence[int]],

@@ -28,6 +28,7 @@ fnirs-resting-state-mne-public/
 │   └── test_alff_falff.py
 └── figures/
     ├── public_example_qc_sensors.png
+    ├── public_example_coverage.png
     ├── public_example_fc_topomap.png
     ├── public_example_psd.png
     └── public_example_alff_falff.png
@@ -62,6 +63,13 @@ Executing [`notebooks/06_public_resting_state_example.ipynb`](notebooks/06_publi
 3. **Modified Beer–Lambert Law:** MNE-Python `beer_lambert_law(ppf=6.0)` uses the SNIRF file's 3D source–detector distances (`15.55–42.29 mm`) to compute $\Delta[\text{HbO}]$ and $\Delta[\text{HbR}]$ (`uM`).
 4. **Functional Connectivity:** Uses NumPy (`np.corrcoef`, `np.arctanh`) and MNE-Python (`mne.channels.combine_channels`) for channel-wise and geometric sensor-quadrant Pearson correlation (`r`) and Fisher *z* across both HbO and HbR after applying the provisional `y -> -y` alignment into Neuromag head space (`get_ras_to_neuromag_trans`). On the Fisher *z* heatmaps, self-correlation diagonal entries are masked rather than plotted as `0.00`, using a symmetric diverging scale covering all finite off-diagonal values without clipping (`[-2.1, 2.1]`).
 5. **Filter-Conditioned ALFF & fALFF (`0.01–0.08 Hz`):** Implements Zang et al. (2007) and Zou et al. (2008) in NumPy (`compute_alff_falff`) using centered orthogonal linear detrending (`u = arange(N) - (N - 1) / 2`) and the physical single-sided FFT amplitude (`2*|rfft|/N` for interior frequencies), alongside a separate MNE `raw.compute_psd(method='welch', window='hann', n_fft=512, n_per_seg=512, n_overlap=256, remove_dc=True)` **Welch PSD demonstration plot** (`figures/public_example_psd.png`; exploratory overview only, not numerical cross-validation of the linear-detrended FFT ALFF/fALFF calculation). After mean-centering and orthogonal linear trend removal, signals whose residual RMS falls within IEEE-754 float64 precision (empirical safety factor `16`: `rms(r) <= 16 * hypot(eps * rms(x - mean(x)), rms(spacing(|x|)))`, calibrated across `{4, 8, 16, 32}` to reject floating-point noise ramps without dropping valid low-amplitude oscillations on large DC offsets) return `ALFF = 0.0` and `fALFF = NaN` rather than dividing negligible numerical noise. Under retained **Approach A**, two-pass `-6.02 dB` cutoff attenuation yields effective amplitude gains `0.516` (`0.01008 Hz`), `0.914` (`0.01344 Hz`), and `0.985` (`0.01680 Hz`), making outputs **filter-conditioned ALFF/fALFF estimates** (a `15 s` crop is used as a pragmatic shared-window choice aligning FC and spectral estimation on `297.48 s`, though residual edge effects may remain because `15 s` is shorter than the `100 s` `0.01 Hz` period and MNE's estimated `padlen = 52.5 s`). Approach B avoids high-pass attenuation but exhibits approximately `9x` greater residual sub-`0.01 Hz` spectral amplitude in this recording (`0.437` vs `0.049 uM`), consistent with stronger slow fluctuations or residual drift, without establishing their physiological vs. instrumental origin or comprehensive crop sensitivity. fALFF is reported against both `[0.01, f_Nyq] Hz` and bounded `[0.01, 2.00] Hz` denominators. Topomap figures use `extrapolate="local"` (`vlim=(0, None)` for nonnegative ALFF/fALFF) and pair HbO/HbR arrays with their respective `Info` structures (`raw_hbo_hp.info` and `raw_hbr_hp.info`).
+
+### Measurement Coverage and QC
+
+![fNIRS Measurement Coverage Before and After Quality Control](figures/public_example_coverage.png)
+
+- **Pair progression:** Original layout (`567` source–detector pairs, each represented once across `760`/`850 nm`) -> Stage 1 raw-intensity QC (`434` retained, `133` rejected) -> Stage 2 SCI filtering (`385` final retained, `49` additional rejected at `SCI < 0.70`).
+- **Coverage drivers & interpretation:** Spatial coverage is governed by both the original optode arrangement (zero pairs along the outer ear margins and far-posterior rim) and subsequent QC thinning (most prominently in posterior channels). Empty white regions reflect unmeasured scalp locations rather than zero hemodynamic activity.
 
 ## Scientific Limitations & Provisional Assumptions
 
