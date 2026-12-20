@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+type: software
+title: "Reproducible Resting-State fNIRS Workflow with MNE-Python"
+message: >-
+  If you use this workflow in your research, please cite the version you used.
+  If you use the example data, please also cite the original OpenNeuro dataset
+  (ds007738, version 1.0.0, doi:10.18112/openneuro.ds007738.v1.0.0).
+authors:
+  - family-names: Tang
+    given-names: Ricardo
+repository-code: "https://github.com/RicardoTang227/fnirs-resting-state-mne"
+url: "https://github.com/RicardoTang227/fnirs-resting-state-mne"
+license: BSD-3-Clause
+abstract: >-
+  This Python workflow demonstrates resting-state functional near-infrared
+  spectroscopy (fNIRS) analysis using MNE-Python, NumPy, and SciPy. It includes
+  two-stage quality control for wavelength pairs, motion correction, conversion
+  to hemoglobin concentration changes, functional connectivity analysis, and
+  estimation of ALFF and fALFF. A Jupyter notebook illustrates the workflow
+  with a public OpenNeuro recording, and automated tests check the calculations.
+keywords:
+  - fNIRS
+  - resting state
+  - MNE-Python
+  - quality control
+  - functional connectivity
+  - ALFF
+  - fALFF
