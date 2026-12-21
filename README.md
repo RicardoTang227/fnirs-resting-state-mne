@@ -1,14 +1,27 @@
 # Reproducible Resting-State fNIRS Workflow with MNE-Python (Public Example)
 
+[![DOI (all versions)](https://zenodo.org/badge/DOI/10.5281/zenodo.25469476.svg)](https://doi.org/10.5281/zenodo.25469476)
+
 A self-contained, reproducible resting-state fNIRS analysis workflow and scientific test suite primarily built on **MNE-Python** (`>=1.13`), with **NumPy** and **SciPy** providing supplementary functional connectivity and spectral (ALFF/fALFF) calculations, demonstrated on publicly available CC0 data from OpenNeuro [`ds007738`](https://openneuro.org/datasets/ds007738) (`v1.0.0`, `doi:10.18112/openneuro.ds007738.v1.0.0`).
 
 > **Scope & Upstream Positioning:** This repository demonstrates a reproducible application, integration, testing, and documentation of existing methods for resting-state fNIRS—covering preprocessing QC, optical density, TDDR, filtering, Modified Beer–Lambert Law conversion, Pearson functional connectivity, and ALFF/fALFF. It does **not** introduce new MNE algorithms or new signal-processing methods, and is not an official MNE module or endorsed upstream tutorial. Optical density, TDDR, SCI, MBLL, SOS IIR filtering, channel combination, and Welch PSD visualization all use existing **MNE-Python** functionality (`mne.preprocessing.nirs`, `mne.channels.combine_channels`, `raw.filter`, `raw.compute_psd`); **MNE-NIRS** (`mne-nirs`) is not directly imported or called by the analysis pipeline and is evaluated separately as a potential upstream documentation destination alongside MNE-Python's fNIRS gallery.
 
+## Citation
+
+For reproducibility, cite the software version you used. For [v1.0.0](https://github.com/RicardoTang227/fnirs-resting-state-mne/releases/tag/v1.0.0), use the following citation.
+
+> Tang, R. (2026). *Reproducible Resting-State fNIRS Workflow with MNE-Python* (v1.0.0) [Computer software]. Zenodo. [https://doi.org/10.5281/zenodo.25469477](https://doi.org/10.5281/zenodo.25469477)
+
+The [project DOI](https://doi.org/10.5281/zenodo.25469476) covers all versions and resolves to the latest release. GitHub provides APA and BibTeX citations through [CITATION.cff](CITATION.cff).
+
+If you use the example recording, also cite Duwadi et al., [*Whole-Head Cocktail Party fNIRS* (OpenNeuro ds007738, v1.0.0)](https://doi.org/10.18112/openneuro.ds007738.v1.0.0).
+
 ## Repository Contents
 
 ```text
-fnirs-resting-state-mne-public/
+fnirs-resting-state-mne/
 ├── README.md
+├── CITATION.cff
 ├── LICENSE
 ├── environment.yml
 ├── environment-osx-arm64.lock.txt
